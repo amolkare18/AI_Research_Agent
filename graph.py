@@ -11,6 +11,7 @@ Flow:
 
 from typing import TypedDict
 from langgraph.graph import StateGraph, END
+from langsmith import traceable
 
 from nodes.orchestrator import orchestrator_node
 from nodes.search import search_node
@@ -28,13 +29,21 @@ class ResearchState(TypedDict):
     final_report: str
 
 
+def _traced_node(name: str, fn):
+    @traceable(name=name, run_type="chain")
+    def _wrapped(state: dict) -> dict:
+        return fn(state)
+
+    return _wrapped
+
+
 def build_graph():
     graph = StateGraph(ResearchState)
 
-    graph.add_node("orchestrator", orchestrator_node)
-    graph.add_node("search", search_node)
-    graph.add_node("critic", critic_node)
-    graph.add_node("writer", writer_node)
+    graph.add_node("orchestrator", _traced_node("orchestrator", orchestrator_node))
+    graph.add_node("search", _traced_node("search", search_node))
+    graph.add_node("critic", _traced_node("critic", critic_node))
+    graph.add_node("writer", _traced_node("writer", writer_node))
 
     graph.set_entry_point("orchestrator")
 

@@ -41,6 +41,29 @@ Return ONLY a JSON object, no preamble, no markdown formatting. Format:
 {{"verdict": "pass" or "fail", "reason": "short explanation"}}
 """
 
+JUDGE_PROMPT = """You are a strict hallucination judge for a research report.
+Your job is to inspect the final report against the supplied evidence and identify unsupported
+claims, citation mismatches, and invented or overstated statements.
+
+Topic: {topic}
+
+Final report:
+{final_report}
+
+Evidence:
+{evidence}
+
+Return ONLY a JSON object, no markdown, no code fences, no commentary.
+Use this format:
+{{
+  "hallucination_risk": "low" or "medium" or "high",
+  "unsupported_claims": ["..."],
+  "citation_issues": ["..."],
+  "reason": "short explanation",
+  "overall_pass": true or false
+}}
+"""
+
 WRITER_PROMPT = """You are a research report writer. You are given a topic and a list of
 sub-questions, each with verified evidence (snippets + source URLs). Write a well-structured
 research report in Markdown with the following format:

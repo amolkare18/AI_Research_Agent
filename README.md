@@ -23,12 +23,20 @@ Only the **session metadata** and **final report** are persisted, to Postgres (S
 3. Copy `.env.example` to `.env` and fill in:
    - `GEMINI_API_KEY` - from Google AI Studio / Gemini API
    - `GEMINI_MODEL` - optional, defaults to `gemini-3.5-flash`
+   - `JUDGE_MODEL` - optional, defaults to `gemini-2.5-flash`
    - `TAVILY_API_KEY` - from tavily.com (free tier: 1000 searches/month)
    - `DATABASE_URL` - from your Supabase project (Settings -> Database -> Connection string). If the password contains reserved characters like `@`, URL-encode them first.
+   - `LANGSMITH_TRACING_V2`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` - enable LangSmith tracing
 4. Run locally:
    ```bash
    streamlit run app.py
    ```
+
+## Observability
+
+- Every run is traced in LangSmith when tracing is enabled.
+- Gemini token usage is collected per call and shown in the Streamlit UI.
+- A hallucination judge reviews the final report against the gathered evidence and returns a structured verdict.
 
 ## Deployment
 

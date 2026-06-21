@@ -10,7 +10,11 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from langsmith import traceable
+from langsmith.run_helpers import get_current_run_tree
+
 from helpers.logging_utils import get_logger, preview_text
+from helpers.telemetry import record_gemini_usage
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
 FALLBACK_MODELS = [
@@ -21,6 +25,50 @@ FALLBACK_MODELS = [
 
 logger = get_logger(__name__)
 RETRYABLE_HTTP_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+def _first_int(mapping: dict, keys: tuple[str, ...]):
+    for key in keys:
+        value = mapping.get(key)
+        if value is not None:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _extract_usage(payload: dict) -> dict:
+    usage = payload.get("usageMetadata") or payload.get("usage_metadata") or {}
+    prompt_tokens = _first_int(
+        usage,
+        (
+            "promptTokenCount",
+            "prompt_token_count",
+            "inputTokenCount",
+            "input_tokens",
+        ),
+    )
+    output_tokens = _first_int(
+        usage,
+        (
+            "candidatesTokenCount",
+            "candidates_token_count",
+            "outputTokenCount",
+            "output_tokens",
+        ),
+    )
+    total_tokens = _first_int(
+        usage,
+        ("totalTokenCount", "total_token_count", "total_tokens"),
+    )
+    if total_tokens is None and prompt_tokens is not None and output_tokens is not None:
+        total_tokens = prompt_tokens + output_tokens
+    return {
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+    }
 
 
 def _extract_text(payload: dict) -> str:
@@ -34,6 +82,7 @@ def _extract_text(payload: dict) -> str:
     return ""
 
 
+@traceable(name="gemini_generate", run_type="llm")
 def generate_gemini_text(
     prompt: str,
     *,
@@ -101,6 +150,23 @@ def generate_gemini_text(
                     response_payload = json.loads(response.read().decode("utf-8"))
                 text = _extract_text(response_payload)
                 if text:
+                    usage = _extract_usage(response_payload)
+                    record_gemini_usage(
+                        model=model_name,
+                        structured_output=structured_output,
+                        prompt_tokens=usage["prompt_tokens"],
+                        output_tokens=usage["output_tokens"],
+                        total_tokens=usage["total_tokens"],
+                    )
+                    run_tree = get_current_run_tree()
+                    if run_tree is not None:
+                        run_tree.add_metadata(
+                            {
+                                "model": model_name,
+                                "structured_output": structured_output,
+                                "usage": usage,
+                            }
+                        )
                     logger.info(
                         "Gemini response received model=%s structured_output=%s chars=%s preview=%r",
                         model_name,

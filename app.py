@@ -1,17 +1,25 @@
 """
 app.py
-Streamlit entry point. Lets the user enter a topic, runs the LangGraph pipeline,
-displays the final report, and shows a history of past sessions/reports from Postgres.
+Streamlit entry point for the research agent.
 """
 
 import logging
 
 import streamlit as st
 from dotenv import load_dotenv
+from langsmith import traceable
 
-from db import init_db, create_session, update_session_status, save_report, get_all_sessions, get_report_by_session
+from db import (
+    create_session,
+    get_all_sessions,
+    get_report_by_session,
+    init_db,
+    save_report,
+    update_session_status,
+)
 from graph import research_graph
-from helpers.logging_utils import LOGGER_NAME
+from helpers.judge import evaluate_hallucination
+from helpers.telemetry import get_run_telemetry, run_telemetry
 
 load_dotenv(override=True)
 
@@ -22,11 +30,17 @@ logging.basicConfig(
 
 st.set_page_config(page_title="AI Research Assistant", layout="wide")
 
-# Ensure tables exist
+# Ensure tables exist.
 init_db()
 
-st.title("🔎 AI Research Assistant")
-st.caption("Multi-agent research pipeline: Orchestrator → Search → Critic → Writer (LangGraph)")
+st.title("AI Research Assistant")
+st.caption("Multi-agent research pipeline: Orchestrator -> Search -> Critic -> Writer")
+
+
+@traceable(name="research_run", run_type="chain")
+def run_research(initial_state: dict) -> dict:
+    return research_graph.invoke(initial_state)
+
 
 tab_new, tab_history = st.tabs(["New Research", "History"])
 
@@ -35,41 +49,71 @@ with tab_new:
 
     if st.button("Run Research", type="primary", disabled=not topic):
         session_id = create_session(topic)
+        final_report = None
+        judge_result = None
+        telemetry = None
 
-        with st.status("Running multi-agent research pipeline...", expanded=True) as status:
-            st.write("🧠 Orchestrator: breaking topic into sub-questions...")
+        with run_telemetry(session_id=session_id, topic=topic):
+            with st.status("Running multi-agent research pipeline...", expanded=True) as status:
+                st.write("Orchestrator: breaking topic into sub-questions...")
 
-            initial_state = {
-                "session_id": session_id,
-                "topic": topic,
-            }
+                initial_state = {
+                    "session_id": session_id,
+                    "topic": topic,
+                }
 
-            try:
-                final_state = research_graph.invoke(initial_state)
+                try:
+                    final_state = run_research(initial_state)
 
-                # Show the trace of what happened, for transparency / demo value
-                st.write("📋 Sub-questions generated:")
-                for sq in final_state["sub_questions"]:
-                    st.write(f"  - **{sq['question']}** → `{sq['status']}` ({sq.get('critic_reason', '')})")
+                    st.write("Sub-questions generated:")
+                    for sq in final_state["sub_questions"]:
+                        st.write(
+                            f" - **{sq['question']}** -> `{sq['status']}` ({sq.get('critic_reason', '')})"
+                        )
 
-                st.write("✍️ Writer: compiling final report...")
+                    st.write("Writer: compiling final report...")
 
-                final_report = final_state["final_report"]
-                save_report(session_id, final_report)
-                update_session_status(session_id, "completed")
+                    final_report = final_state["final_report"]
+                    telemetry = get_run_telemetry()
 
-                status.update(label="Research complete ✅", state="complete")
+                    try:
+                        judge_result = evaluate_hallucination(
+                            topic=topic,
+                            final_report=final_report,
+                            evidence_by_question=final_state["evidence"],
+                        )
+                    except Exception as judge_error:
+                        judge_result = {
+                            "hallucination_risk": "high",
+                            "unsupported_claims": [],
+                            "citation_issues": [],
+                            "reason": f"Judge failed: {judge_error}",
+                            "overall_pass": False,
+                        }
 
-            except Exception as e:
-                update_session_status(session_id, "failed")
-                status.update(label="Research failed ❌", state="error")
-                st.error(f"Something went wrong: {e}")
-                st.exception(e)
-                final_report = None
+                    save_report(session_id, final_report)
+                    update_session_status(session_id, "completed")
+                    status.update(label="Research complete", state="complete")
+
+                except Exception as e:
+                    update_session_status(session_id, "failed")
+                    status.update(label="Research failed", state="error")
+                    st.error(f"Something went wrong: {e}")
+                    st.exception(e)
+                    final_report = None
 
         if final_report:
             st.markdown("---")
             st.markdown(final_report)
+
+            if telemetry is not None:
+                with st.expander("Run telemetry", expanded=False):
+                    st.json(telemetry)
+
+            if judge_result is not None:
+                with st.expander("Hallucination judge", expanded=False):
+                    st.json(judge_result)
+
             st.download_button(
                 "Download Report (.md)",
                 data=final_report,
@@ -85,7 +129,7 @@ with tab_history:
         st.info("No past sessions yet. Run a research query in the 'New Research' tab.")
     else:
         for s in sessions:
-            with st.expander(f"#{s['id']} — {s['topic']} ({s['status']}) — {s['created_at']}"):
+            with st.expander(f"#{s['id']} - {s['topic']} ({s['status']}) - {s['created_at']}"):
                 report = get_report_by_session(s["id"])
                 if report:
                     st.markdown(report["final_markdown"])
